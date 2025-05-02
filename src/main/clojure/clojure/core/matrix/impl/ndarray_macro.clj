@@ -227,6 +227,21 @@ of indexes and strides"
                  false))
          (recur ~'loop-idxs)))))
 
+;; Check if an NDArray has cache-friendly memory layout (packed C-style layout)
+(defn is-packed-layout? [m]
+  (let [shape (.shape m)
+        strides (.strides m)
+        ndims (.ndims m)]
+    (if (< ndims 2)
+      true
+      (let [expected-strides (c-strides shape)]
+        (loop [i 0]
+          (if (< i ndims)
+            (if (== (aget strides i) (aget expected-strides i))
+              (recur (inc i))
+              false)
+            true))))))
+
 (defmacro loop-over
   "Helper macro for iterating over NDArray (or NDArrays) in efficient manner.
    Assumes that it's inside `with-magic` and all operands are of the same
@@ -234,17 +249,111 @@ of indexes and strides"
    Matrices argument should be a list of locals. Anaphoric arguments that
    can be used in a body given that [a, b] are provided: a-shape, b-shape,
    a-data, b-data, a-strides, b-strides, a-offset, b-offset, a-ndims, b-ndims,
-   a-idx, b-idx (current indexes into a and b)"
+   a-idx, b-idx (current indexes into a and b)
+   
+   This implementation includes optimizations for cache locality to improve
+   performance, especially with large arrays."
   [[m1 & _ :as matrices] body]
-  `(expose-ndarrays [~@matrices]
-     (if-not ~(unroll-predicate 'java.util.Arrays/equals
-                                (map #(m-field % 'shape) matrices))
-       (iae "loop-over can iterate only over matrices of equal shape")
-       (case ~(m-field m1 'ndims)
-         0 (loop-over-0d-internal [~@matrices] ~body)
-         1 (loop-over-1d-internal [~@matrices] ~body)
-         2 (loop-over-2d-internal [~@matrices] ~body)
-         (loop-over-nd-internal [~@matrices] ~body)))))
+  (let [cache-line-size 64 ;; 64 bytes is typical L1 cache line size
+        block-size 16]     ;; Process in 16-element blocks for better cache usage
+    `(expose-ndarrays [~@matrices]
+       (if-not ~(unroll-predicate 'java.util.Arrays/equals
+                                  (map #(m-field % 'shape) matrices))
+         (iae "loop-over can iterate only over matrices of equal shape")
+         (case ~(m-field m1 'ndims)
+           0 (loop-over-0d-internal [~@matrices] ~body)
+           1 (let [len# (aget ~(m-field m1 'shape) 0)]
+               ;; For large 1D arrays, use blocking to improve cache locality
+               (if (> len# ~block-size)
+                 ;; Process in blocks
+                 (loop [block-start# 0]
+                   (if (< block-start# len#)
+                     (let [block-end# (min (+ block-start# ~block-size) len#)]
+                       ;; Process a single block
+                       (loop [i# block-start#
+                              ~@(mapcat (fn [m] 
+                                          [(m-field m 'idx) 
+                                           `(+ ~(m-field m 'offset) 
+                                               (* (aget ~(m-field m 'strides) 0) block-start#))])
+                                        matrices)]
+                         (if (< i# block-end#)
+                           (do
+                             ~body
+                             (recur (inc i#)
+                                    ~@(map (fn [m] 
+                                             `(+ ~(m-field m 'idx) (aget ~(m-field m 'strides) 0)))
+                                           matrices)))
+                           (recur (+ block-start# ~block-size)))))
+                     nil))
+                 ;; Small array - use standard approach
+                 (loop-over-1d-internal [~@matrices] ~body)))
+           2 (let [rows# (aget ~(m-field m1 'shape) 0)
+                   cols# (aget ~(m-field m1 'shape) 1)]
+               ;; For large 2D arrays, use blocking for better cache locality
+               (if (and (> rows# ~block-size) (> cols# ~block-size))
+                 ;; Process in 2D blocks
+                 (loop [row-block# 0]
+                   (if (< row-block# rows#)
+                     (let [row-end# (min (+ row-block# ~block-size) rows#)]
+                       (loop [col-block# 0]
+                         (if (< col-block# cols#)
+                           (let [col-end# (min (+ col-block# ~block-size) cols#)]
+                             ;; Process a single block
+                             (loop [i# row-block#
+                                    ~@(mapcat (fn [m] 
+                                                [(m-field m 'idx) 
+                                                 `(+ ~(m-field m 'offset) 
+                                                     (* (aget ~(m-field m 'strides) 0) row-block#))])
+                                              matrices)]
+                               (if (< i# row-end#)
+                                 (let [row-idx# ~(m-field m1 'idx)]
+                                   ;; Process a single row in the block
+                                   (loop [j# col-block#
+                                          ~@(mapcat (fn [m] 
+                                                      [(m-field m 'idx) 
+                                                       `(+ row-idx# 
+                                                           (* (aget ~(m-field m 'strides) 1) col-block#))])
+                                                    matrices)]
+                                     (if (< j# col-end#)
+                                       (do
+                                         ~body
+                                         (recur (inc j#)
+                                                ~@(map (fn [m] 
+                                                         `(+ ~(m-field m 'idx) (aget ~(m-field m 'strides) 1)))
+                                                       matrices)))
+                                       (recur (inc i#)
+                                              ~@(map (fn [m] 
+                                                       `(+ row-idx# (aget ~(m-field m 'strides) 0)))
+                                                     matrices)))))
+                                 (recur (+ col-block# ~block-size))))
+                           (recur (+ row-block# ~block-size))))
+                     nil))
+                 ;; Small matrix - use standard approach
+                 (loop-over-2d-internal [~@matrices] ~body)))
+           ;; General N-dimensional case
+           (let [total-size# (areduce ~(m-field m1 'shape) i# acc# 1 (* acc# (aget ~(m-field m1 'shape) i#)))]
+             ;; Check if all arrays have contiguous memory layout - if so, we can use a more efficient iteration
+             (if (and ~@(map (fn [m] `(is-packed-layout? ~m)) matrices)
+                      (> total-size# ~block-size))
+               ;; All arrays have contiguous memory - iterate directly using blocks
+               (loop [block-start# 0]
+                 (if (< block-start# total-size#)
+                   (let [block-end# (min (+ block-start# ~block-size) total-size#)]
+                     ;; Process a single block
+                     (loop [i# block-start#
+                            ~@(mapcat (fn [m] 
+                                        [(m-field m 'idx) 
+                                         `(+ ~(m-field m 'offset) block-start#)])
+                                      matrices)]
+                       (if (< i# block-end#)
+                         (do
+                           ~body
+                           (recur (inc i#)
+                                  ~@(map (fn [m] `(inc ~(m-field m 'idx))) matrices)))
+                         (recur (+ block-start# ~block-size)))))
+                   nil))
+               ;; Non-contiguous memory - use standard approach
+               (loop-over-nd-internal [~@matrices] ~body))))))))))
 
 ;; ## fold-over and it's internals
 ;;
