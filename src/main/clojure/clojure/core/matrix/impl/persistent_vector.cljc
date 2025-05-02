@@ -326,19 +326,78 @@
           (and (== dims 1) (== 1 (long (mp/dimensionality a))))
             (let [n (long (count a))]
               (cond
-                (not= n (long (long (mp/dimension-count b 0)))) (error "Mismatched vector sizes")
+                (not= n (long (mp/dimension-count b 0))) (error "Mismatched vector sizes")
                 (instance? List b)
                   (let [b ^List b]
+                    (if (and (>= n 8) (instance? #?(:clj Indexed :cljs IIndexed) b))
+                      ;; Use chunked approach for large vectors
+                      (let [chunk-size 4]
+                        (loop [i 0 res 0.0]
+                          (if (>= (+ i chunk-size) n)
+                            ;; Process remaining elements
+                            (loop [j i res res]
+                              (if (>= j n)
+                                res
+                                (recur (inc j) (+ res (* (double (nth a j)) (double (.get b j)))))))
+                            ;; Process in chunks for better instruction-level parallelism
+                            (let [sum0 (* (double (nth a i)) (double (.get b i)))
+                                  sum1 (* (double (nth a (+ i 1))) (double (.get b (+ i 1))))
+                                  sum2 (* (double (nth a (+ i 2))) (double (.get b (+ i 2))))
+                                  sum3 (* (double (nth a (+ i 3))) (double (.get b (+ i 3))))]
+                              (recur (+ i chunk-size) (+ res sum0 sum1 sum2 sum3))))))
+                      ;; Use standard loop for smaller vectors
+                      (loop [i 0 res 0.0]
+                        (if (>= i n)
+                          res
+                          (recur (inc i) (+ res (* (double (nth a i)) (double (.get b i)))))))))
+                (native-array? ^Object b)
+                  ;; Optimized path for native arrays
+                  (if (>= n 8) 
+                    ;; Use chunked approach for large vectors
+                    (let [chunk-size 4]
+                      (loop [i 0 res 0.0]
+                        (if (>= (+ i chunk-size) n)
+                          ;; Process remaining elements
+                          (loop [j i res res]
+                            (if (>= j n)
+                              res
+                              (recur (inc j) (+ res (* (double (nth a j)) (double (nth b j)))))))
+                          ;; Process in chunks for better instruction-level parallelism
+                          (let [sum0 (* (double (nth a i)) (double (nth b i)))
+                                sum1 (* (double (nth a (+ i 1))) (double (nth b (+ i 1))))
+                                sum2 (* (double (nth a (+ i 2))) (double (nth b (+ i 2))))
+                                sum3 (* (double (nth a (+ i 3))) (double (nth b (+ i 3))))]
+                            (recur (+ i chunk-size) (+ res sum0 sum1 sum2 sum3))))))
+                    ;; Use standard loop for smaller vectors
                     (loop [i 0 res 0.0]
                       (if (>= i n)
                         res
-                        (recur (inc i) (+ res (* (double (nth a (int i))) (double (.get b (int i)))))))))
-                (native-array? ^Object b)
-                  (loop [i 0 res 0.0]
-                    (if (>= i n)
-                      res
-                      (recur (inc i) (+ res (* (double (nth a (int i))) (double (nth b i)))))))
+                        (recur (inc i) (+ res (* (double (nth a i)) (double (nth b i))))))))
+                (instance? #?(:clj IPersistentVector :cljs PersistentVector) b)
+                  ;; Special case for persistent vectors for best performance
+                  (if (>= n 8)
+                    ;; Use chunked approach for large vectors
+                    (let [chunk-size 4]
+                      (loop [i 0 res 0.0]
+                        (if (>= (+ i chunk-size) n)
+                          ;; Process remaining elements
+                          (loop [j i res res]
+                            (if (>= j n)
+                              res
+                              (recur (inc j) (+ res (* (double (nth a j)) (double (nth b j)))))))
+                          ;; Process in chunks for better instruction-level parallelism
+                          (let [sum0 (* (double (nth a i)) (double (nth b i)))
+                                sum1 (* (double (nth a (+ i 1))) (double (nth b (+ i 1))))
+                                sum2 (* (double (nth a (+ i 2))) (double (nth b (+ i 2))))
+                                sum3 (* (double (nth a (+ i 3))) (double (nth b (+ i 3))))]
+                            (recur (+ i chunk-size) (+ res sum0 sum1 sum2 sum3))))))
+                    ;; Use standard loop for smaller vectors
+                    (loop [i 0 res 0.0]
+                      (if (>= i n)
+                        res
+                        (recur (inc i) (+ res (* (double (nth a i)) (double (nth b i))))))))
                 :else
+                  ;; Fallback for other collection types
                   (reduce + (map * a (mp/element-seq b)))))
 
           :else (mp/inner-product a b))))
@@ -436,17 +495,24 @@
         (cond
           (== adims 0) (mp/scale m a)
           (and (== mdims 1) (== adims 2))
-            (vec (for [i (range (mp/dimension-count a 1))]
-                     (let [r (mp/get-column a i)]
-                       (mp/vector-dot m r))))
+            ;; Optimized 1D * 2D case - precompute columns once
+            (let [cols (mapv #(mp/get-column a %) (range (long (mp/dimension-count a 1))))]
+              (mapv #(mp/vector-dot m %) cols))
           (and (== mdims 1) (== adims 1))
             (mp/vector-dot m a)
           (and (== mdims 2) (== adims 1))
             (mapv #(mp/vector-dot % a) m)
           (and (== mdims 2) (== adims 2))
-            (mapv (fn [r]
-                     (vec (for [j (range (mp/dimension-count a 1))]
-                            (mp/vector-dot r (mp/get-column a j))))) m)
+            ;; Optimized 2D * 2D case - precompute columns and use transient vectors for better performance
+            (let [cols (mapv #(mp/get-column a %) (range (long (mp/dimension-count a 1))))]
+              (mapv (fn [r]
+                       (let [result (transient [])]
+                         (loop [j 0]
+                           (if (< j (count cols))
+                             (do
+                               (conj! result (mp/vector-dot r (nth cols j)))
+                               (recur (inc j)))
+                             (persistent! result))))) m))
           :else
             (mp/inner-product m a)))))
 
