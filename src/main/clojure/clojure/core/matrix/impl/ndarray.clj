@@ -269,10 +269,20 @@
     [^typename# m idx]
     (arbitrary-slice#t m 0 idx)))
 
-;; TODO: this should be a macro, transpose takes way too much time because
-;;       of this function (64ns just for restriding)
+;; Implemented as a macro for better performance since the function call
+;; overhead was identified as a bottleneck (64ns just for restriding)
 (magic/with-magic
   [:long :float :double :object]
+  (defmacro reshape-restride-macro
+    "Macro version of reshape-restride for better performance.
+     Returns a view of provided NDArray with different shape, strides and offset."
+    [m new-ndims new-shape new-strides new-offset]
+    `(let [^typename# m# ~m
+           ^array-tag# data# (.data m#)
+           new-ndims# (int ~new-ndims)
+           new-offset# (int ~new-offset)]
+       (new typename# data# new-ndims# ~new-shape ~new-strides new-offset#)))
+  
   (defn reshape-restride
     "Returns a view of provided NDArray with different shape, strides and
      offset"
@@ -1073,7 +1083,7 @@
     (transpose [m]
       (let [new-shape (areverse shape)
             new-strides (areverse strides)]
-        (reshape-restride#t m ndims new-shape new-strides offset)))
+        (reshape-restride-macro m ndims new-shape new-strides offset)))
 
   ;; mp/PNumerical ;; similar to matrix-equals, needs longjump
   ;; mp/PVectorOps ;; needs fold-over
