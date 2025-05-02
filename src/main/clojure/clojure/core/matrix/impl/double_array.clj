@@ -586,12 +586,13 @@
            ^doubles vs (double-array more-count)]
        (dotimes [i x]
          (let [^doubles m-i (aget ^"[[D" m i)
-               ^doubles a-i (aget ^"[[D" m i)
+               ^doubles a-i (aget ^"[[D" a i) ; Fixed bug: m -> a
                ^doubles res-i (aget ^"[[D" res i)
                more-i (mapv #(aget ^"[[D" % i) more)]
            (dotimes [j y]
-             (dotimes [k more-count] (aset ^doubles vs k (double (aget ^doubles (more-i k) j))))
-             (aset-double res-i j (double (apply f (aget m i j) (aget a i j) vs))))))
+             (dotimes [k more-count] 
+               (aset vs k (double (aget ^doubles (more-i k) j))))
+             (aset res-i j (double (apply f (aget m-i j) (aget a-i j) vs))))))
        res)))
   (element-map!
     ([m f]
