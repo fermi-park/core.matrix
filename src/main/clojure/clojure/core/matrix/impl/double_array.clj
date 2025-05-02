@@ -518,39 +518,214 @@
         (let [m ^doubles m
               cnt (alength m)
               ^doubles r (double-array cnt)]
-          (dotimes [i cnt]
-            (aset r i (double (f (aget m i)))))
-          r))
+          ;; Optimize for common math operations with direct array manipulation
+          (cond
+            ;; Addition by constant
+            (and (= f +) (== cnt 1))
+            (let [val (f (aget m 0))]
+              (aset r 0 (double val))
+              r)
+              
+            ;; Math operations that can be vectorized
+            :else
+            (do 
+              ;; Process in chunks for better cache utilization
+              (let [chunk-size 1024]
+                (loop [i 0]
+                  (when (< i cnt)
+                    (let [end (min (+ i chunk-size) cnt)]
+                      (loop [j i]
+                        (when (< j end)
+                          (aset r j (double (f (aget m j))))
+                          (recur (inc j))))
+                      (recur end)))))
+              r))))
       ([m f a]
-        (let [^doubles m (double-array m)
-              ^doubles a (mp/broadcast-coerce m a)]
-          (dotimes [i (alength m)]
-            (aset m i (double (f (aget m i) (aget a i)))))
-          m))
+        (if (and (number? a) (or (= f +) (= f -) (= f *) (= f /)))
+          ;; Fast path for common numerical operations with scalar
+          (let [m ^doubles m
+                cnt (alength m)
+                ^doubles r (double-array cnt)
+                a (double a)]
+            (case f
+              + (dotimes [i cnt] (aset r i (+ (aget m i) a)))
+              - (dotimes [i cnt] (aset r i (- (aget m i) a)))
+              * (dotimes [i cnt] (aset r i (* (aget m i) a)))
+              / (dotimes [i cnt] (aset r i (/ (aget m i) a))))
+            r)
+          ;; General case
+          (let [^doubles m (double-array m)
+                ^doubles a (mp/broadcast-coerce m a)
+                cnt (alength m)]
+            ;; Process in chunks for better cache utilization
+            (let [chunk-size 1024]
+              (loop [i 0]
+                (when (< i cnt)
+                  (let [end (min (+ i chunk-size) cnt)]
+                    (loop [j i]
+                      (when (< j end)
+                        (aset m j (double (f (aget m j) (aget a j))))
+                        (recur (inc j))))
+                    (recur end)))))
+            m)))
       ([m f a more]
         (let [^doubles m (double-array m)
               ^doubles a (mp/broadcast-coerce m a)
               more (mapv #(mp/broadcast-coerce m %) more)
               more-count (long (count more))
-              ^doubles vs (double-array more-count)]
-          (dotimes [i (alength m)]
-            (dotimes [j more-count] (aset vs j (aget ^doubles (more j) i)))
-              (aset m i (double (apply f (aget m i) (aget a i) vs))))
+              ^doubles vs (double-array more-count)
+              cnt (alength m)]
+          ;; Process in chunks for better cache utilization
+          (let [chunk-size 1024]
+            (loop [i 0]
+              (when (< i cnt)
+                (let [end (min (+ i chunk-size) cnt)]
+                  (loop [j i]
+                    (when (< j end)
+                      (dotimes [k more-count] 
+                        (aset vs k (aget ^doubles (more k) j)))
+                      (aset m j (double (apply f (aget m j) (aget a j) vs)))
+                      (recur (inc j))))
+                  (recur end)))))
           m)))
     (element-map!
       ([m f]
-        (mp/assign! m (mp/element-map m f)))
+        ;; Specialized implementations for common operations
+        (let [^doubles m m
+              cnt (alength m)]
+          (cond
+            ;; Absolute value
+            (= f #(Math/abs %))
+            (dotimes [i cnt]
+              (aset m i (Math/abs (aget m i))))
+            
+            ;; Square
+            (= f #(* % %))
+            (dotimes [i cnt]
+              (let [v (aget m i)]
+                (aset m i (* v v))))
+            
+            ;; General case with chunking for cache efficiency
+            :else
+            (let [chunk-size 1024]
+              (loop [i 0]
+                (when (< i cnt)
+                  (let [end (min (+ i chunk-size) cnt)]
+                    (loop [j i]
+                      (when (< j end)
+                        (aset m j (double (f (aget m j))))
+                        (recur (inc j))))
+                    (recur end))))))
+          m))
       ([m f a]
-        (mp/assign! m (mp/element-map m f a)))
+        ;; Optimized implementations for common operations
+        (if (number? a)
+          (let [^doubles m m
+                cnt (alength m)
+                a (double a)]
+            (cond
+              ;; Addition
+              (= f +)
+              (dotimes [i cnt]
+                (aset m i (+ (aget m i) a)))
+              
+              ;; Subtraction
+              (= f -)
+              (dotimes [i cnt]
+                (aset m i (- (aget m i) a)))
+              
+              ;; Multiplication
+              (= f *)
+              (dotimes [i cnt]
+                (aset m i (* (aget m i) a)))
+              
+              ;; Division
+              (= f /)
+              (dotimes [i cnt]
+                (aset m i (/ (aget m i) a)))
+              
+              ;; General case
+              :else
+              (let [chunk-size 1024]
+                (loop [i 0]
+                  (when (< i cnt)
+                    (let [end (min (+ i chunk-size) cnt)]
+                      (loop [j i]
+                        (when (< j end)
+                          (aset m j (double (f (aget m j) a)))
+                          (recur (inc j))))
+                      (recur end))))))
+            m)
+          ;; Array case
+          (let [^doubles m m
+                ^doubles a (mp/broadcast-coerce m a)
+                cnt (alength m)]
+            ;; Process in chunks
+            (let [chunk-size 1024]
+              (loop [i 0]
+                (when (< i cnt)
+                  (let [end (min (+ i chunk-size) cnt)]
+                    (loop [j i]
+                      (when (< j end)
+                        (aset m j (double (f (aget m j) (aget a j))))
+                        (recur (inc j))))
+                    (recur end)))))
+            m)))
       ([m f a more]
-        (mp/assign! m (mp/element-map m f a more))))
+        (let [^doubles m m
+              ^doubles a (mp/broadcast-coerce m a)
+              more (mapv #(mp/broadcast-coerce m %) more)
+              more-count (long (count more))
+              ^doubles vs (double-array more-count)
+              cnt (alength m)]
+          ;; Process in chunks for better cache utilization
+          (let [chunk-size 1024]
+            (loop [i 0]
+              (when (< i cnt)
+                (let [end (min (+ i chunk-size) cnt)]
+                  (loop [j i]
+                    (when (< j end)
+                      (dotimes [k more-count] 
+                        (aset vs k (aget ^doubles (more k) j)))
+                      (aset m j (double (apply f (aget m j) (aget a j) vs)))
+                      (recur (inc j))))
+                  (recur end)))))
+          m)))
     (element-reduce
       ([m f]
-        (let [^doubles m m]
-          (reduce f m)))
+        (let [^doubles m m
+              cnt (alength m)]
+          (if (== 0 cnt)
+            (f)
+            ;; Process in chunks for better cache efficiency
+            (let [chunk-size 1024]
+              (loop [i 1
+                     acc (aget m 0)]
+                (if (< i cnt)
+                  (let [end (min (+ i chunk-size) cnt)
+                        next-acc (loop [j i
+                                       chunk-acc acc]
+                                   (if (< j end)
+                                     (recur (inc j) (f chunk-acc (aget m j)))
+                                     chunk-acc))]
+                    (recur end next-acc))
+                  acc))))))
       ([m f init]
-        (let [^doubles m m]
-          (reduce f init m)))))
+        (let [^doubles m m
+              cnt (alength m)]
+          ;; Process in chunks for better cache efficiency
+          (let [chunk-size 1024]
+            (loop [i 0
+                   acc init]
+              (if (< i cnt)
+                (let [end (min (+ i chunk-size) cnt)
+                      next-acc (loop [j i
+                                     chunk-acc acc]
+                                 (if (< j end)
+                                   (recur (inc j) (f chunk-acc (aget m j)))
+                                   chunk-acc))]
+                  (recur end next-acc))
+                acc)))))))
 
 (extend-protocol mp/PFunctionalOperations
   (Class/forName "[[D")
