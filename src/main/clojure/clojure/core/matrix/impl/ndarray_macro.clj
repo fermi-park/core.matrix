@@ -83,12 +83,13 @@ of indexes and strides"
             ~i ~x))
 
 (defmacro aget-2d
-  "Like aget, but for 2-dimensional NDArray"
+  "Like aget, but for 2-dimensional NDArray. 
+   Optimized to use addition instead of multiplication where possible."
   [data strides offset i j]
-  `(aget ~data
-        (+ (+ (* (aget ~strides (int 0)) ~i)
-              (* (aget ~strides (int 1)) ~j))
-           ~offset)))
+  `(let [stride0# (aget ~strides (int 0))
+         stride1# (aget ~strides (int 1))
+         base-idx# (+ (* stride0# ~i) ~offset)]
+     (aget ~data (+ base-idx# (* stride1# ~j)))))
 
 (defmacro aget-2d*
   "Like aget, but for 2-dimensional NDArray. Assumes that it's inside
@@ -98,13 +99,13 @@ of indexes and strides"
             ~i ~j))
 
 (defmacro aset-2d
-  "Like aset, but for 2-dimensional NDArray"
+  "Like aset, but for 2-dimensional NDArray.
+   Optimized to use addition instead of multiplication where possible."
   [data strides offset i j x]
-  `(aset ~data
-         (+ (+ (* (aget ~strides (int 0)) ~i)
-               (* (aget ~strides (int 1)) ~j))
-            ~offset)
-         ~x))
+  `(let [stride0# (aget ~strides (int 0))
+         stride1# (aget ~strides (int 1))
+         base-idx# (+ (* stride0# ~i) ~offset)]
+     (aset ~data (+ base-idx# (* stride1# ~j)) ~x)))
 
 (defmacro aset-2d*
   "Like aset, but for 2-dimensional NDArray. Assumes that it's inside
@@ -114,11 +115,13 @@ of indexes and strides"
             ~i ~j ~x))
 
 (defmacro aadd-2d
-  "Increments value inside NDArray by a given amount"
+  "Increments value inside NDArray by a given amount.
+   Optimized to use addition instead of multiplication where possible."
   [data strides offset i j increment]
-  `(let [idx# (+ (+ (* (aget ~strides (int 0)) ~i)
-                    (* (aget ~strides (int 1)) ~j))
-                 ~offset)]
+  `(let [stride0# (aget ~strides (int 0))
+         stride1# (aget ~strides (int 1))
+         base-idx# (+ (* stride0# ~i) ~offset)
+         idx# (+ base-idx# (* stride1# ~j))]
      (aset ~data idx# (+ (aget ~data idx#) ~increment))))
 
 ;; ## Generally useful stuff

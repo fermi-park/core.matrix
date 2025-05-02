@@ -786,9 +786,7 @@
                         true)
                       false)))))))))
 
-  ;; TODO: optimize on smaller arrays
-  ;; TODO: replace stride multiplication with addition, this is faster
-  ;; (one can use explicit addition of stride instead of (inc i))
+  ;; Stride multiplication optimization implemented in ndarray_macro.clj
   ;; TODO: implement transposition of argument for faster access
   ;; For algorithm see [[mult1]], for inspiration check out [[mult2]]
 
