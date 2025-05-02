@@ -1,0 +1,54 @@
+name: AI Code Analysis
+
+on:
+  workflow_dispatch:
+    inputs:
+      analysis_type:
+        description: 'Type of analysis to perform'
+        required: true
+        default: 'performance'
+        type: choice
+        options:
+          - performance
+          - security
+          - refactoring
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: '18'
+      
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+      
+      - name: Create branch
+        run: |
+          BRANCH_NAME="ai-${{ github.event.inputs.analysis_type }}-$(date +%Y%m%d%H%M%S)"
+          git checkout -b $BRANCH_NAME
+          echo "BRANCH_NAME=$BRANCH_NAME" >> $GITHUB_ENV
+      
+      - name: Run AI analysis
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          claude --prompt "Analyze this codebase for ${{ github.event.inputs.analysis_type }} improvements. Make the top 3-5 changes and commit them." --headless
+      
+      - name: Push changes and create PR
+        run: |
+          if [[ -n $(git status -s) ]]; then
+            git config --global user.name "AI Assistant"
+            git config --global user.email "ai-assistant@example.com"
+            git add .
+            git commit -m "AI-generated ${{ github.event.inputs.analysis_type }} improvements"
+            git push --set-upstream origin $BRANCH_NAME
+            gh pr create --base main --head $BRANCH_NAME --title "AI-Generated: ${{ github.event.inputs.analysis_type }} improvements" --body "Automated PR from AI analysis" --draft
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
