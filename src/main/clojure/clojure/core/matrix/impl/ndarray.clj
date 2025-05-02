@@ -787,7 +787,8 @@
                       false)))))))))
 
   ;; Stride multiplication optimization implemented in ndarray_macro.clj
-  ;; TODO: implement transposition of argument for faster access
+  ;; Specialized small matrix multiplication implemented in matrix-multiply
+  ;; TODO: implement transposition of argument for faster access 
   ;; For algorithm see [[mult1]], for inspiration check out [[mult2]]
 
   mp/PMatrixMultiply
@@ -826,12 +827,108 @@
                 (do (iae-when-not (== a-cols b-rows)
                       (str "dimension mismatch: "
                            [a-rows a-cols] "x" [b-rows b-cols]))
-                    (c-for [i (int 0) (< i a-rows) (inc i)
-                            k (int 0) (< k a-cols) (inc k)]
-                      (let [t (aget-2d a-data a-strides a-offset i k)]
-                        (c-for [j (int 0) (< j b-cols) (inc j)]
-                          (aadd-2d c-data c-strides c-offset i j
-                                   (* t (aget-2d b-data b-strides b-offset k j))))))
+                    ;; Special case for small matrices (when both dimensions <= 4)
+                    ;; Uses a fully unrolled approach for better performance
+                    (if (and (<= a-rows 4) (<= a-cols 4) (<= b-cols 4))
+                      ;; Optimized small matrix multiplication
+                      (let [a00 (if (and (>= a-rows 1) (>= a-cols 1)) (aget-2d a-data a-strides a-offset 0 0) 0)
+                            a01 (if (and (>= a-rows 1) (>= a-cols 2)) (aget-2d a-data a-strides a-offset 0 1) 0)
+                            a02 (if (and (>= a-rows 1) (>= a-cols 3)) (aget-2d a-data a-strides a-offset 0 2) 0)
+                            a03 (if (and (>= a-rows 1) (>= a-cols 4)) (aget-2d a-data a-strides a-offset 0 3) 0)
+                            a10 (if (and (>= a-rows 2) (>= a-cols 1)) (aget-2d a-data a-strides a-offset 1 0) 0)
+                            a11 (if (and (>= a-rows 2) (>= a-cols 2)) (aget-2d a-data a-strides a-offset 1 1) 0)
+                            a12 (if (and (>= a-rows 2) (>= a-cols 3)) (aget-2d a-data a-strides a-offset 1 2) 0)
+                            a13 (if (and (>= a-rows 2) (>= a-cols 4)) (aget-2d a-data a-strides a-offset 1 3) 0)
+                            a20 (if (and (>= a-rows 3) (>= a-cols 1)) (aget-2d a-data a-strides a-offset 2 0) 0)
+                            a21 (if (and (>= a-rows 3) (>= a-cols 2)) (aget-2d a-data a-strides a-offset 2 1) 0)
+                            a22 (if (and (>= a-rows 3) (>= a-cols 3)) (aget-2d a-data a-strides a-offset 2 2) 0)
+                            a23 (if (and (>= a-rows 3) (>= a-cols 4)) (aget-2d a-data a-strides a-offset 2 3) 0)
+                            a30 (if (and (>= a-rows 4) (>= a-cols 1)) (aget-2d a-data a-strides a-offset 3 0) 0)
+                            a31 (if (and (>= a-rows 4) (>= a-cols 2)) (aget-2d a-data a-strides a-offset 3 1) 0)
+                            a32 (if (and (>= a-rows 4) (>= a-cols 3)) (aget-2d a-data a-strides a-offset 3 2) 0)
+                            a33 (if (and (>= a-rows 4) (>= a-cols 4)) (aget-2d a-data a-strides a-offset 3 3) 0)
+                            
+                            b00 (if (and (>= b-rows 1) (>= b-cols 1)) (aget-2d b-data b-strides b-offset 0 0) 0)
+                            b01 (if (and (>= b-rows 1) (>= b-cols 2)) (aget-2d b-data b-strides b-offset 0 1) 0)
+                            b02 (if (and (>= b-rows 1) (>= b-cols 3)) (aget-2d b-data b-strides b-offset 0 2) 0)
+                            b03 (if (and (>= b-rows 1) (>= b-cols 4)) (aget-2d b-data b-strides b-offset 0 3) 0)
+                            b10 (if (and (>= b-rows 2) (>= b-cols 1)) (aget-2d b-data b-strides b-offset 1 0) 0)
+                            b11 (if (and (>= b-rows 2) (>= b-cols 2)) (aget-2d b-data b-strides b-offset 1 1) 0)
+                            b12 (if (and (>= b-rows 2) (>= b-cols 3)) (aget-2d b-data b-strides b-offset 1 2) 0)
+                            b13 (if (and (>= b-rows 2) (>= b-cols 4)) (aget-2d b-data b-strides b-offset 1 3) 0)
+                            b20 (if (and (>= b-rows 3) (>= b-cols 1)) (aget-2d b-data b-strides b-offset 2 0) 0)
+                            b21 (if (and (>= b-rows 3) (>= b-cols 2)) (aget-2d b-data b-strides b-offset 2 1) 0)
+                            b22 (if (and (>= b-rows 3) (>= b-cols 3)) (aget-2d b-data b-strides b-offset 2 2) 0)
+                            b23 (if (and (>= b-rows 3) (>= b-cols 4)) (aget-2d b-data b-strides b-offset 2 3) 0)
+                            b30 (if (and (>= b-rows 4) (>= b-cols 1)) (aget-2d b-data b-strides b-offset 3 0) 0)
+                            b31 (if (and (>= b-rows 4) (>= b-cols 2)) (aget-2d b-data b-strides b-offset 3 1) 0)
+                            b32 (if (and (>= b-rows 4) (>= b-cols 3)) (aget-2d b-data b-strides b-offset 3 2) 0)
+                            b33 (if (and (>= b-rows 4) (>= b-cols 4)) (aget-2d b-data b-strides b-offset 3 3) 0)]
+                        
+                        ;; Calculate and store results
+                        (when (>= a-rows 1)
+                          (when (>= b-cols 1)
+                            (aset-2d c-data c-strides c-offset 0 0 
+                                    (+ (* a00 b00) (* a01 b10) (* a02 b20) (* a03 b30))))
+                          (when (>= b-cols 2)
+                            (aset-2d c-data c-strides c-offset 0 1 
+                                    (+ (* a00 b01) (* a01 b11) (* a02 b21) (* a03 b31))))
+                          (when (>= b-cols 3)
+                            (aset-2d c-data c-strides c-offset 0 2 
+                                    (+ (* a00 b02) (* a01 b12) (* a02 b22) (* a03 b32))))
+                          (when (>= b-cols 4)
+                            (aset-2d c-data c-strides c-offset 0 3 
+                                    (+ (* a00 b03) (* a01 b13) (* a02 b23) (* a03 b33)))))
+                        
+                        (when (>= a-rows 2)
+                          (when (>= b-cols 1)
+                            (aset-2d c-data c-strides c-offset 1 0 
+                                    (+ (* a10 b00) (* a11 b10) (* a12 b20) (* a13 b30))))
+                          (when (>= b-cols 2)
+                            (aset-2d c-data c-strides c-offset 1 1 
+                                    (+ (* a10 b01) (* a11 b11) (* a12 b21) (* a13 b31))))
+                          (when (>= b-cols 3)
+                            (aset-2d c-data c-strides c-offset 1 2 
+                                    (+ (* a10 b02) (* a11 b12) (* a12 b22) (* a13 b32))))
+                          (when (>= b-cols 4)
+                            (aset-2d c-data c-strides c-offset 1 3 
+                                    (+ (* a10 b03) (* a11 b13) (* a12 b23) (* a13 b33)))))
+                        
+                        (when (>= a-rows 3)
+                          (when (>= b-cols 1)
+                            (aset-2d c-data c-strides c-offset 2 0 
+                                    (+ (* a20 b00) (* a21 b10) (* a22 b20) (* a23 b30))))
+                          (when (>= b-cols 2)
+                            (aset-2d c-data c-strides c-offset 2 1 
+                                    (+ (* a20 b01) (* a21 b11) (* a22 b21) (* a23 b31))))
+                          (when (>= b-cols 3)
+                            (aset-2d c-data c-strides c-offset 2 2 
+                                    (+ (* a20 b02) (* a21 b12) (* a22 b22) (* a23 b32))))
+                          (when (>= b-cols 4)
+                            (aset-2d c-data c-strides c-offset 2 3 
+                                    (+ (* a20 b03) (* a21 b13) (* a22 b23) (* a23 b33)))))
+                        
+                        (when (>= a-rows 4)
+                          (when (>= b-cols 1)
+                            (aset-2d c-data c-strides c-offset 3 0 
+                                    (+ (* a30 b00) (* a31 b10) (* a32 b20) (* a33 b30))))
+                          (when (>= b-cols 2)
+                            (aset-2d c-data c-strides c-offset 3 1 
+                                    (+ (* a30 b01) (* a31 b11) (* a32 b21) (* a33 b31))))
+                          (when (>= b-cols 3)
+                            (aset-2d c-data c-strides c-offset 3 2 
+                                    (+ (* a30 b02) (* a31 b12) (* a32 b22) (* a33 b32))))
+                          (when (>= b-cols 4)
+                            (aset-2d c-data c-strides c-offset 3 3 
+                                    (+ (* a30 b03) (* a31 b13) (* a32 b23) (* a33 b33))))))
+                      
+                      ;; Regular case for larger matrices
+                      (c-for [i (int 0) (< i a-rows) (inc i)
+                              k (int 0) (< k a-cols) (inc k)]
+                        (let [t (aget-2d a-data a-strides a-offset i k)]
+                          (c-for [j (int 0) (< j b-cols) (inc j)]
+                            (aadd-2d c-data c-strides c-offset i j
+                                     (* t (aget-2d b-data b-strides b-offset k j)))))))
                     c))))))))
    (element-multiply [a b]
      (if-not (instance? typename# b)
