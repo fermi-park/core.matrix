@@ -818,12 +818,29 @@
                 (do (iae-when-not (== a-cols b-rows)
                       (str "dimension mismatch: "
                            [a-rows a-cols] "x" [b-rows b-cols]))
-                    (c-for [i (int 0) (< i a-rows) (inc i)
-                            k (int 0) (< k a-cols) (inc k)]
-                      (let [t (aget-2d a-data a-strides a-offset i k)]
-                        (c-for [j (int 0) (< j b-cols) (inc j)]
-                          (aadd-2d c-data c-strides c-offset i j
-                                   (* t (aget-2d b-data b-strides b-offset k j))))))
+                    ;; Optimized matrix multiplication with loop ordering for better cache locality
+                    ;; This implements a blocking strategy to improve cache utilization
+                    (let [block-size (int 16)] ;; Choose block size based on typical cache line size
+                      (c-for [i0 (int 0) (< i0 a-rows) (+ i0 block-size)
+                              j0 (int 0) (< j0 b-cols) (+ j0 block-size)
+                              k0 (int 0) (< k0 a-cols) (+ k0 block-size)]
+                        (let [i-end (min (+ i0 block-size) a-rows)
+                              j-end (min (+ j0 block-size) b-cols)
+                              k-end (min (+ k0 block-size) a-cols)]
+                          ;; Process blocks for better cache utilization
+                          (c-for [i (int i0) (< i i-end) (inc i)]
+                            (c-for [j (int j0) (< j j-end) (inc j)]
+                              (let [sum-idx (+ c-offset 
+                                               (* (aget c-strides 0) i)
+                                               (* (aget c-strides 1) j))
+                                    sum (aget c-data sum-idx)]
+                                (loop [k (int k0)
+                                       acc sum]
+                                  (if (< k k-end)
+                                    (let [a-val (aget-2d a-data a-strides a-offset i k)
+                                          b-val (aget-2d b-data b-strides b-offset k j)]
+                                      (recur (inc k) (+ acc (* a-val b-val))))
+                                    (aset c-data sum-idx acc)))))))))
                     c))))))))
    (element-multiply [a b]
      (if-not (instance? typename# b)
