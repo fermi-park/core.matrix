@@ -1,5 +1,5 @@
 #!/bin/bash
-# ai_improve.sh - AI improvement workflow
+# ai_improve.sh - AI improvement workflow with live feedback
 
 # Step 1: Ensure your fork is up-to-date
 git fetch upstream
@@ -11,9 +11,24 @@ git push origin master
 BRANCH_NAME="ai-improvements-$(date +%Y%m%d%H%M%S)"
 git checkout -b $BRANCH_NAME
 
-# Step 3: Run Claude Code analysis (fixed command)
-echo "Running AI analysis..."
-claude "Analyze this Clojure codebase for performance improvements in matrix operations. Make the top 3-5 improvements directly by modifying the source files." > ai_analysis.log
+# Step 3: Run Claude Code analysis with live output
+echo "Running AI analysis... (showing live output)"
+echo ""
+
+# Use the --interactive flag to see real-time output
+claude "Analyze this Clojure codebase for performance improvements in matrix operations.
+Focus on:
+1. Core matrix manipulation performance bottlenecks
+2. Memory efficiency improvements
+3. Algorithm optimizations
+4. Code simplification opportunities
+
+Make the top 3-5 improvements directly by modifying the source files.
+Explain each change as you make it.
+" --interactive | tee ai_analysis.log
+
+echo ""
+echo "AI analysis complete. Log saved to ai_analysis.log"
 
 # Step 4: Check for changes
 if [[ -z $(git status -s) ]]; then
