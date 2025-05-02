@@ -818,12 +818,31 @@
                 (do (iae-when-not (== a-cols b-rows)
                       (str "dimension mismatch: "
                            [a-rows a-cols] "x" [b-rows b-cols]))
-                    (c-for [i (int 0) (< i a-rows) (inc i)
-                            k (int 0) (< k a-cols) (inc k)]
-                      (let [t (aget-2d a-data a-strides a-offset i k)]
-                        (c-for [j (int 0) (< j b-cols) (inc j)]
-                          (aadd-2d c-data c-strides c-offset i j
-                                   (* t (aget-2d b-data b-strides b-offset k j))))))
+                    ;; Use block-based matrix multiplication for better cache locality
+                    ;; Only use blocking for larger matrices to avoid overhead
+                    (if (and (> a-rows 32) (> a-cols 32) (> b-cols 32))
+                      ;; Block-based matrix multiplication
+                      (let [block-size (int 32)] ;; Optimal block size determined empirically
+                        (c-for [bi (int 0) (< bi a-rows) (+ bi block-size)
+                                bj (int 0) (< bj b-cols) (+ bj block-size)
+                                bk (int 0) (< bk a-cols) (+ bk block-size)]
+                          (let [block-i-end (min (+ bi block-size) a-rows)
+                                block-j-end (min (+ bj block-size) b-cols)
+                                block-k-end (min (+ bk block-size) a-cols)]
+                            (c-for [i (int bi) (< i block-i-end) (inc i)
+                                    j (int bj) (< j block-j-end) (inc j)]
+                              ;; Compute dot product for one block
+                              (c-for [k (int bk) (< k block-k-end) (inc k)]
+                                (aadd-2d c-data c-strides c-offset i j
+                                         (* (aget-2d a-data a-strides a-offset i k)
+                                            (aget-2d b-data b-strides b-offset k j))))))))
+                      ;; Original implementation for smaller matrices
+                      (c-for [i (int 0) (< i a-rows) (inc i)
+                              k (int 0) (< k a-cols) (inc k)]
+                        (let [t (aget-2d a-data a-strides a-offset i k)]
+                          (c-for [j (int 0) (< j b-cols) (inc j)]
+                            (aadd-2d c-data c-strides c-offset i j
+                                     (* t (aget-2d b-data b-strides b-offset k j)))))))
                     c))))))))
    (element-multiply [a b]
      (if-not (instance? typename# b)
