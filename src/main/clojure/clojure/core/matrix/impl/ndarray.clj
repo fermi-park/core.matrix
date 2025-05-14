@@ -564,8 +564,15 @@
   mp/PMatrixCloning
     (clone [m]
       (let [a (empty-ndarray#t (.shape m))]
-        (loop-over [m a]
-          (aset a-data a-idx (aget m-data m-idx)))
+        ;; Fast path for contiguous arrays - use System.arraycopy for bulk copy
+        (if (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? shape strides)
+          (let [a-data (.data a)
+                m-data (.data m)
+                length (mp/element-count m)]
+            (System/arraycopy m-data offset a-data 0 length))
+          ;; Standard path for non-contiguous arrays
+          (loop-over [m a]
+            (aset a-data a-idx (aget m-data m-idx))))
         a))
 
 ;; ## Optional protocols
@@ -818,12 +825,32 @@
                 (do (iae-when-not (== a-cols b-rows)
                       (str "dimension mismatch: "
                            [a-rows a-cols] "x" [b-rows b-cols]))
-                    (c-for [i (int 0) (< i a-rows) (inc i)
-                            k (int 0) (< k a-cols) (inc k)]
-                      (let [t (aget-2d a-data a-strides a-offset i k)]
-                        (c-for [j (int 0) (< j b-cols) (inc j)]
-                          (aadd-2d c-data c-strides c-offset i j
-                                   (* t (aget-2d b-data b-strides b-offset k j))))))
+                    ;; Cache-optimized matrix multiplication with blocking
+                    ;; Block size chosen to fit within L1 cache
+                    (let [block-size (int 32)]
+                      (c-for [ii (int 0) (< ii a-rows) (+ ii block-size)]
+                        (let [i-end (min a-rows (+ ii block-size))]
+                          (c-for [jj (int 0) (< jj b-cols) (+ jj block-size)]
+                            (let [j-end (min b-cols (+ jj block-size))]
+                              (c-for [kk (int 0) (< kk a-cols) (+ kk block-size)]
+                                (let [k-end (min a-cols (+ kk block-size))]
+                                  ;; Inner loop with optimal i,j,k ordering for cache locality
+                                  (c-for [i (int ii) (< i i-end) (inc i)]
+                                    (c-for [j (int jj) (< j j-end) (inc j)]
+                                      (let [c-idx (+ c-offset 
+                                                     (* i (aget c-strides 0))
+                                                     (* j (aget c-strides 1)))]
+                                        (c-for [k (int kk) (< k k-end) (inc k)]
+                                          (let [a-idx (+ a-offset 
+                                                        (* i (aget a-strides 0))
+                                                        (* k (aget a-strides 1)))
+                                                b-idx (+ b-offset
+                                                        (* k (aget b-strides 0))
+                                                        (* j (aget b-strides 1)))]
+                                            (aset c-data c-idx 
+                                                  (+ (aget c-data c-idx)
+                                                     (* (aget a-data a-idx)
+                                                        (aget b-data b-idx))))))))))))))))
                     c))))))))
    (element-multiply [a b]
      (if-not (instance? typename# b)
@@ -1005,10 +1032,18 @@
   mp/PMatrixMutableScaling
     (scale! [m factor]
       (let [factor (type-cast# factor)]
-        (loop-over [m]
-                   (aset m-data m-idx (type-cast#
-                                       (* (aget m-data m-idx)
-                                          factor)))))
+        (if (and (= type-object# Double/TYPE)
+                 (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? shape strides))
+          ;; Fast path for contiguous double arrays
+          (let [^doubles m-data (.data m)
+                length (int (mp/element-count m))]
+            (clojure.core.matrix.impl.vectorized-math/vectorized-scale-double
+              m-data m-data (double factor) offset length))
+          ;; Regular path for non-contiguous or non-double arrays
+          (loop-over [m]
+                  (aset m-data m-idx (type-cast#
+                                     (* (aget m-data m-idx)
+                                        factor))))))
       m)
     (pre-scale! [m factor]
       (let [factor (type-cast# factor)]
@@ -1026,10 +1061,26 @@
           (let [[m a] (mp/broadcast-compatible m a)]
             (mp/matrix-add m a))
           (let [b (mp/clone m)]
-            (loop-over [a b]
-              (aset b-data b-idx (+ (aget b-data b-idx)
-                                    (aget a-data a-idx))))
-            b))))
+            ;; For double implementation with contiguous arrays, use vectorized operations
+            (if (and (= type-object# Double/TYPE)
+                     (== (mp/dimensionality m) (mp/dimensionality a))
+                     (let [m-contiguous (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? shape strides)
+                           a-contiguous (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? 
+                                         (.shape a) (.strides a))]
+                       (and m-contiguous a-contiguous)))
+              ;; Fast path for contiguous double arrays
+              (let [^doubles b-data (.data b)
+                    ^doubles a-data (.data a)
+                    length (int (mp/element-count a))]
+                (clojure.core.matrix.impl.vectorized-math/vectorized-add-double
+                 b-data a-data a-data offset length)
+                b)
+              ;; Regular path for non-contiguous or non-double arrays
+              (do
+                (loop-over [a b]
+                  (aset b-data b-idx (+ (aget b-data b-idx)
+                                        (aget a-data a-idx))))
+                b)))))
     (matrix-sub [m a]
       (let [^typename# a (if (instance? typename# a) a
                              (mp/coerce-param m a))]
@@ -1037,10 +1088,26 @@
           (let [[m a] (mp/broadcast-compatible m a)]
             (mp/matrix-sub m a))
           (let [b (mp/clone m)]
-            (loop-over [a b]
-              (aset b-data b-idx (- (aget b-data b-idx)
-                                    (aget a-data a-idx))))
-            b))))
+            ;; For double implementation with contiguous arrays, use vectorized operations
+            (if (and (= type-object# Double/TYPE)
+                     (== (mp/dimensionality m) (mp/dimensionality a))
+                     (let [m-contiguous (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? shape strides)
+                           a-contiguous (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? 
+                                         (.shape a) (.strides a))]
+                       (and m-contiguous a-contiguous)))
+              ;; Fast path for contiguous double arrays
+              (let [^doubles b-data (.data b)
+                    ^doubles a-data (.data a)
+                    length (int (mp/element-count a))]
+                (clojure.core.matrix.impl.vectorized-math/vectorized-subtract-double
+                 b-data b-data a-data offset length)
+                b)
+              ;; Regular path for non-contiguous or non-double arrays
+              (do
+                (loop-over [a b]
+                  (aset b-data b-idx (- (aget b-data b-idx)
+                                        (aget a-data a-idx))))
+                b)))))
 
   mp/PMatrixAddMutable
     (matrix-add! [m a]
@@ -1074,6 +1141,46 @@
       (let [new-shape (areverse shape)
             new-strides (areverse strides)]
         (reshape-restride#t m ndims new-shape new-strides offset)))
+        
+  mp/PTransposeInPlace
+    (transpose! [m]
+      ;; Only implemented for 2D matrices for now
+      (iae-when-not (== ndims 2)
+        "in-place transpose is only implemented for 2D matrices")
+      (let [rows (aget shape 0)
+            cols (aget shape 1)]
+        ;; For square matrices we can transpose in-place
+        (if (== rows cols)
+          ;; In-place transpose for square matrices
+          (expose-ndarrays [m]
+            (let [n rows]
+              (c-for [i (int 0) (< i n) (inc i)]
+                (c-for [j (int 0) (< j i) (inc j)]
+                  (let [idx1 (+ m-offset (* i (aget m-strides 0)) (* j (aget m-strides 1)))
+                        idx2 (+ m-offset (* j (aget m-strides 0)) (* i (aget m-strides 1)))
+                        temp (aget m-data idx1)]
+                    (aset m-data idx1 (aget m-data idx2))
+                    (aset m-data idx2 temp))))
+              ;; Swap strides for row-major order
+              (let [temp (aget m-strides 0)]
+                (aset m-strides 0 (aget m-strides 1))
+                (aset m-strides 1 temp))
+              ;; Swap shape dimensions
+              (let [temp (aget m-shape 0)]
+                (aset m-shape 0 (aget m-shape 1))
+                (aset m-shape 1 temp))
+              m))
+          ;; For non-square matrices, we need to create a new buffer
+          (let [result (mp/clone (mp/transpose m))]
+            (expose-ndarrays [m result]
+              ;; Copy result data back to original array
+              (System/arraycopy result-data result-offset m-data m-offset (alength m-data))
+              ;; Update shape and strides
+              (aset m-shape 0 cols)
+              (aset m-shape 1 rows)
+              (aset m-strides 0 (aget result-strides 0))
+              (aset m-strides 1 (aget result-strides 1))
+              m)))))
 
   ;; mp/PNumerical ;; similar to matrix-equals, needs longjump
   ;; mp/PVectorOps ;; needs fold-over
