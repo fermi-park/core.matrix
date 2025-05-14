@@ -1025,10 +1025,18 @@
   mp/PMatrixMutableScaling
     (scale! [m factor]
       (let [factor (type-cast# factor)]
-        (loop-over [m]
-                   (aset m-data m-idx (type-cast#
-                                       (* (aget m-data m-idx)
-                                          factor)))))
+        (if (and (= type-object# Double/TYPE)
+                 (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? shape strides))
+          ;; Fast path for contiguous double arrays
+          (let [^doubles m-data (.data m)
+                length (int (mp/element-count m))]
+            (clojure.core.matrix.impl.vectorized-math/vectorized-scale-double
+              m-data m-data (double factor) offset length))
+          ;; Regular path for non-contiguous or non-double arrays
+          (loop-over [m]
+                  (aset m-data m-idx (type-cast#
+                                     (* (aget m-data m-idx)
+                                        factor))))))
       m)
     (pre-scale! [m factor]
       (let [factor (type-cast# factor)]
@@ -1046,10 +1054,26 @@
           (let [[m a] (mp/broadcast-compatible m a)]
             (mp/matrix-add m a))
           (let [b (mp/clone m)]
-            (loop-over [a b]
-              (aset b-data b-idx (+ (aget b-data b-idx)
-                                    (aget a-data a-idx))))
-            b))))
+            ;; For double implementation with contiguous arrays, use vectorized operations
+            (if (and (= type-object# Double/TYPE)
+                     (== (mp/dimensionality m) (mp/dimensionality a))
+                     (let [m-contiguous (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? shape strides)
+                           a-contiguous (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? 
+                                         (.shape a) (.strides a))]
+                       (and m-contiguous a-contiguous)))
+              ;; Fast path for contiguous double arrays
+              (let [^doubles b-data (.data b)
+                    ^doubles a-data (.data a)
+                    length (int (mp/element-count a))]
+                (clojure.core.matrix.impl.vectorized-math/vectorized-add-double
+                 b-data a-data a-data offset length)
+                b)
+              ;; Regular path for non-contiguous or non-double arrays
+              (do
+                (loop-over [a b]
+                  (aset b-data b-idx (+ (aget b-data b-idx)
+                                        (aget a-data a-idx))))
+                b)))))
     (matrix-sub [m a]
       (let [^typename# a (if (instance? typename# a) a
                              (mp/coerce-param m a))]
@@ -1057,10 +1081,26 @@
           (let [[m a] (mp/broadcast-compatible m a)]
             (mp/matrix-sub m a))
           (let [b (mp/clone m)]
-            (loop-over [a b]
-              (aset b-data b-idx (- (aget b-data b-idx)
-                                    (aget a-data a-idx))))
-            b))))
+            ;; For double implementation with contiguous arrays, use vectorized operations
+            (if (and (= type-object# Double/TYPE)
+                     (== (mp/dimensionality m) (mp/dimensionality a))
+                     (let [m-contiguous (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? shape strides)
+                           a-contiguous (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? 
+                                         (.shape a) (.strides a))]
+                       (and m-contiguous a-contiguous)))
+              ;; Fast path for contiguous double arrays
+              (let [^doubles b-data (.data b)
+                    ^doubles a-data (.data a)
+                    length (int (mp/element-count a))]
+                (clojure.core.matrix.impl.vectorized-math/vectorized-subtract-double
+                 b-data b-data a-data offset length)
+                b)
+              ;; Regular path for non-contiguous or non-double arrays
+              (do
+                (loop-over [a b]
+                  (aset b-data b-idx (- (aget b-data b-idx)
+                                        (aget a-data a-idx))))
+                b)))))
 
   mp/PMatrixAddMutable
     (matrix-add! [m a]
