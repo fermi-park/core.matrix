@@ -564,8 +564,15 @@
   mp/PMatrixCloning
     (clone [m]
       (let [a (empty-ndarray#t (.shape m))]
-        (loop-over [m a]
-          (aset a-data a-idx (aget m-data m-idx)))
+        ;; Fast path for contiguous arrays - use System.arraycopy for bulk copy
+        (if (clojure.core.matrix.impl.vectorized-math/is-contiguous-double? shape strides)
+          (let [a-data (.data a)
+                m-data (.data m)
+                length (mp/element-count m)]
+            (System/arraycopy m-data offset a-data 0 length))
+          ;; Standard path for non-contiguous arrays
+          (loop-over [m a]
+            (aset a-data a-idx (aget m-data m-idx))))
         a))
 
 ;; ## Optional protocols
