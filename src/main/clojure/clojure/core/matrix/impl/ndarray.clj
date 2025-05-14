@@ -818,12 +818,32 @@
                 (do (iae-when-not (== a-cols b-rows)
                       (str "dimension mismatch: "
                            [a-rows a-cols] "x" [b-rows b-cols]))
-                    (c-for [i (int 0) (< i a-rows) (inc i)
-                            k (int 0) (< k a-cols) (inc k)]
-                      (let [t (aget-2d a-data a-strides a-offset i k)]
-                        (c-for [j (int 0) (< j b-cols) (inc j)]
-                          (aadd-2d c-data c-strides c-offset i j
-                                   (* t (aget-2d b-data b-strides b-offset k j))))))
+                    ;; Cache-optimized matrix multiplication with blocking
+                    ;; Block size chosen to fit within L1 cache
+                    (let [block-size (int 32)]
+                      (c-for [ii (int 0) (< ii a-rows) (+ ii block-size)]
+                        (let [i-end (min a-rows (+ ii block-size))]
+                          (c-for [jj (int 0) (< jj b-cols) (+ jj block-size)]
+                            (let [j-end (min b-cols (+ jj block-size))]
+                              (c-for [kk (int 0) (< kk a-cols) (+ kk block-size)]
+                                (let [k-end (min a-cols (+ kk block-size))]
+                                  ;; Inner loop with optimal i,j,k ordering for cache locality
+                                  (c-for [i (int ii) (< i i-end) (inc i)]
+                                    (c-for [j (int jj) (< j j-end) (inc j)]
+                                      (let [c-idx (+ c-offset 
+                                                     (* i (aget c-strides 0))
+                                                     (* j (aget c-strides 1)))]
+                                        (c-for [k (int kk) (< k k-end) (inc k)]
+                                          (let [a-idx (+ a-offset 
+                                                        (* i (aget a-strides 0))
+                                                        (* k (aget a-strides 1)))
+                                                b-idx (+ b-offset
+                                                        (* k (aget b-strides 0))
+                                                        (* j (aget b-strides 1)))]
+                                            (aset c-data c-idx 
+                                                  (+ (aget c-data c-idx)
+                                                     (* (aget a-data a-idx)
+                                                        (aget b-data b-idx))))))))))))))))
                     c))))))))
    (element-multiply [a b]
      (if-not (instance? typename# b)
