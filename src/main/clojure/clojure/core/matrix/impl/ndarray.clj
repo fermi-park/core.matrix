@@ -1094,6 +1094,46 @@
       (let [new-shape (areverse shape)
             new-strides (areverse strides)]
         (reshape-restride#t m ndims new-shape new-strides offset)))
+        
+  mp/PTransposeInPlace
+    (transpose! [m]
+      ;; Only implemented for 2D matrices for now
+      (iae-when-not (== ndims 2)
+        "in-place transpose is only implemented for 2D matrices")
+      (let [rows (aget shape 0)
+            cols (aget shape 1)]
+        ;; For square matrices we can transpose in-place
+        (if (== rows cols)
+          ;; In-place transpose for square matrices
+          (expose-ndarrays [m]
+            (let [n rows]
+              (c-for [i (int 0) (< i n) (inc i)]
+                (c-for [j (int 0) (< j i) (inc j)]
+                  (let [idx1 (+ m-offset (* i (aget m-strides 0)) (* j (aget m-strides 1)))
+                        idx2 (+ m-offset (* j (aget m-strides 0)) (* i (aget m-strides 1)))
+                        temp (aget m-data idx1)]
+                    (aset m-data idx1 (aget m-data idx2))
+                    (aset m-data idx2 temp))))
+              ;; Swap strides for row-major order
+              (let [temp (aget m-strides 0)]
+                (aset m-strides 0 (aget m-strides 1))
+                (aset m-strides 1 temp))
+              ;; Swap shape dimensions
+              (let [temp (aget m-shape 0)]
+                (aset m-shape 0 (aget m-shape 1))
+                (aset m-shape 1 temp))
+              m))
+          ;; For non-square matrices, we need to create a new buffer
+          (let [result (mp/clone (mp/transpose m))]
+            (expose-ndarrays [m result]
+              ;; Copy result data back to original array
+              (System/arraycopy result-data result-offset m-data m-offset (alength m-data))
+              ;; Update shape and strides
+              (aset m-shape 0 cols)
+              (aset m-shape 1 rows)
+              (aset m-strides 0 (aget result-strides 0))
+              (aset m-strides 1 (aget result-strides 1))
+              m)))))
 
   ;; mp/PNumerical ;; similar to matrix-equals, needs longjump
   ;; mp/PVectorOps ;; needs fold-over
