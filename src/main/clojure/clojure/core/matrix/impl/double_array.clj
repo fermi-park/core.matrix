@@ -77,8 +77,13 @@
               (into-array c (map to-double-arrays (mp/get-major-slice-seq m)))))))
 
 (defn ^"[[D" copy-2d-double-array [^"[[D" m]
-  (into-array (Class/forName "[D")
-              (mapv u/copy-double-array ^"[[D" m)))
+  (let [row-count (alength m)
+        ^"[[D" result (make-array (Class/forName "[D") row-count)]
+    ;; Faster copy using java.util.Arrays.copyOf for each row
+    (dotimes [i row-count]
+      (let [^doubles row (aget m i)]
+        (aset result i (java.util.Arrays/copyOf row (alength row)))))
+    result))
 
 (defmacro loop-over-2d
   "Defines a convinient way to loop through 2D Java arrays, binding i and j
@@ -394,10 +399,35 @@
                 ^doubles b b
                 n (long (alength a))]
             (when-not (== n (alength b)) (error "Incompatible double array lengths"))
-            (loop [i 0 res 0.0]
-              (if (< i n)
-                (recur (inc i) (+ res (* (aget a i) (aget b i))))
-                res)))
+            ;; Use block processing for better cache utilization
+            (if (< n 16)
+              ;; Small vectors: simple loop is efficient
+              (loop [i 0 res 0.0]
+                (if (< i n)
+                  (recur (inc i) (+ res (* (aget a i) (aget b i))))
+                  res))
+              ;; Large vectors: block processing for better cache efficiency
+              (let [blockSize 16
+                    nBlocks (quot n blockSize)
+                    remaining (rem n blockSize)]
+                (loop [i 0 sum 0.0]
+                  (if (< i nBlocks)
+                    (let [base (* i blockSize)]
+                      ;; Process a block of elements
+                      (loop [j 0 blockSum 0.0]
+                        (if (< j blockSize)
+                          (let [idx (+ base j)]
+                            (recur (inc j) (+ blockSum (* (aget a idx) (aget b idx)))))
+                          (recur (inc i) (+ sum blockSum)))))
+                    ;; Process remaining elements
+                    (if (> remaining 0)
+                      (let [base (* nBlocks blockSize)]
+                        (loop [j 0 sum sum]
+                          (if (< j remaining)
+                            (let [idx (+ base j)]
+                              (recur (inc j) (+ sum (* (aget a idx) (aget b idx)))))
+                            sum)))
+                      sum))))))
         (== 1 (long (mp/dimensionality b)))
           (let [^doubles a a
                 n (alength a)]
@@ -427,28 +457,74 @@
            (let [^doubles final-results (double-array len)
                  ^"[[D" m m
                  ^doubles b (to-double-arrays b)]
-             (loop [i 0]
-               (if (< i len)
-                 (do
-                   (aset-double final-results i
-                                (let [^doubles a (aget m i)]
-                                  (areduce a j res 0.0
-                                           (+ res (* (aget b j)
-                                            (aget a j))))))
+             ;; Block size for better cache utilization
+             (let [blockSize 16]
+               (loop [i 0]
+                 (if (< i len)
+                   (do
+                     (let [^doubles a (aget m i)
+                           a-len (alength a)]
+                       ;; Process vector dot-product with cache blocking
+                       (if (< a-len blockSize)
+                         ;; For small vectors, simple loop is more efficient
+                         (aset-double final-results i
+                                      (areduce a j res 0.0
+                                               (+ res (* (aget b j) (aget a j)))))
+                         ;; For larger vectors, use cache blocking
+                         (let [nBlocks (quot a-len blockSize)
+                               remaining (rem a-len blockSize)]
+                           (loop [blk 0 sum 0.0]
+                             (if (< blk nBlocks)
+                               (let [base (* blk blockSize)]
+                                 ;; Process a block
+                                 (loop [j 0 blockSum 0.0]
+                                   (if (< j blockSize)
+                                     (let [idx (+ base j)]
+                                       (recur (inc j) (+ blockSum (* (aget b idx) (aget a idx)))))
+                                     (recur (inc blk) (+ sum blockSum)))))
+                               ;; Handle remaining elements
+                               (let [base (* nBlocks blockSize)
+                                     final-sum (if (> remaining 0)
+                                                (loop [j 0 s sum]
+                                                  (if (< j remaining)
+                                                    (let [idx (+ base j)]
+                                                      (recur (inc j) (+ s (* (aget b idx) (aget a idx)))))
+                                                    s))
+                                                sum)]
+                                 (aset-double final-results i final-sum))))))))
                    (recur (inc i)))
                  final-results)))
          (== 2 bdims)
-           (let [^doubles final-results (double-array len)]
-             (loop [i 0]
-               (if (< i len)
-                 (do
-                   (aset-double final-results i
-                                (let [^doubles a (aget ^"[[D" m i)]
-                                  (areduce a j res 0.0
-                                           (+ res (* (double (mp/get-2d b i j))
-                                                     (aget a j))))))
-                   (recur (inc i)))
-                 final-results)))
+           (let [^doubles final-results (double-array len)
+                 ^"[[D" m m
+                 b-rows (mp/dimension-count b 0)
+                 b-cols (mp/dimension-count b 1)]
+             (if (and (is-2d-double-array? b) (== len b-rows))
+               ;; Optimized case for double arrays
+               (let [^"[[D" b-arr b]
+                 (loop [i 0]
+                   (if (< i len)
+                     (do
+                       (let [^doubles a (aget m i)
+                             ^doubles b-row (aget b-arr i)
+                             a-len (alength a)]
+                         (loop [j 0 sum 0.0]
+                           (if (< j a-len)
+                             (recur (inc j) (+ sum (* (aget a j) (aget b-row j))))
+                             (aset-double final-results i sum))))
+                       (recur (inc i)))
+                     final-results)))
+               ;; General case
+               (loop [i 0]
+                 (if (< i len)
+                   (do
+                     (aset-double final-results i
+                                  (let [^doubles a (aget m i)]
+                                    (areduce a j res 0.0
+                                             (+ res (* (double (mp/get-2d b i j))
+                                                      (aget a j))))))
+                     (recur (inc i)))
+                   final-results))))
          :else nil))))
 
 (extend-protocol mp/PCoercion
