@@ -564,8 +564,17 @@
   mp/PMatrixCloning
     (clone [m]
       (let [a (empty-ndarray#t (.shape m))]
-        (loop-over [m a]
-          (aset a-data a-idx (aget m-data m-idx)))
+        (expose-ndarrays [m a]
+          ;; Check if arrays have the same strides (contiguous memory)
+          (if (and (java.util.Arrays/equals m-strides a-strides)
+                   (== m-offset 0)
+                   (== a-offset 0))
+            ;; For contiguous arrays, use System.arraycopy for faster copying
+            (let [length (mp/element-count m)]
+              (System/arraycopy m-data 0 a-data 0 length))
+            ;; For non-contiguous arrays, use element-by-element copying
+            (loop-over [m a]
+              (aset a-data a-idx (aget m-data m-idx)))))
         a))
 
 ;; ## Optional protocols
@@ -818,12 +827,36 @@
                 (do (iae-when-not (== a-cols b-rows)
                       (str "dimension mismatch: "
                            [a-rows a-cols] "x" [b-rows b-cols]))
-                    (c-for [i (int 0) (< i a-rows) (inc i)
-                            k (int 0) (< k a-cols) (inc k)]
-                      (let [t (aget-2d a-data a-strides a-offset i k)]
-                        (c-for [j (int 0) (< j b-cols) (inc j)]
-                          (aadd-2d c-data c-strides c-offset i j
-                                   (* t (aget-2d b-data b-strides b-offset k j))))))
+                    ;; Use blocked matrix multiplication for better cache utilization
+                    (let [block-size 32] ;; Adjust based on cache size
+                      (if (or (< a-rows block-size) (< a-cols block-size) (< b-cols block-size))
+                        ;; Use standard algorithm for small matrices
+                        (c-for [i (int 0) (< i a-rows) (inc i)
+                                k (int 0) (< k a-cols) (inc k)]
+                          (let [t (aget-2d a-data a-strides a-offset i k)]
+                            (c-for [j (int 0) (< j b-cols) (inc j)]
+                              (aadd-2d c-data c-strides c-offset i j
+                                       (* t (aget-2d b-data b-strides b-offset k j))))))
+                        ;; Use blocked algorithm for large matrices
+                        (let [a-row-blocks (quot (+ a-rows block-size -1) block-size)
+                              a-col-blocks (quot (+ a-cols block-size -1) block-size) 
+                              b-col-blocks (quot (+ b-cols block-size -1) block-size)]
+                          (c-for [bi (int 0) (< bi a-row-blocks) (inc bi)
+                                  bk (int 0) (< bk a-col-blocks) (inc bk)
+                                  bj (int 0) (< bj b-col-blocks) (inc bj)]
+                            (let [i-start (* bi block-size)
+                                  i-end (min a-rows (+ i-start block-size))
+                                  k-start (* bk block-size)
+                                  k-end (min a-cols (+ k-start block-size))
+                                  j-start (* bj block-size)
+                                  j-end (min b-cols (+ j-start block-size))]
+                              ;; Process a block
+                              (c-for [i i-start (< i i-end) (inc i)
+                                      k k-start (< k k-end) (inc k)]
+                                (let [t (aget-2d a-data a-strides a-offset i k)]
+                                  (c-for [j j-start (< j j-end) (inc j)]
+                                    (aadd-2d c-data c-strides c-offset i j
+                                             (* t (aget-2d b-data b-strides b-offset k j)))))))))))
                     c))))))))
    (element-multiply [a b]
      (if-not (instance? typename# b)
@@ -1074,6 +1107,24 @@
       (let [new-shape (areverse shape)
             new-strides (areverse strides)]
         (reshape-restride#t m ndims new-shape new-strides offset)))
+        
+  mp/PTransposeInPlace
+    (transpose! [m]
+      (expose-ndarrays [m]
+        (iae-when-not (== m-ndims 2)
+          "transpose! operates only on matrices")
+        (iae-when-not (== (aget m-shape 0) (aget m-shape 1))
+          "transpose! operates only on square matrices")
+        (let [n (aget m-shape 0)]
+          ;; For square matrix, we can transpose in-place
+          ;; Only need to swap elements above the diagonal with elements below
+          (c-for [i (int 0) (< i n) (inc i)]
+            (c-for [j (int (inc i)) (< j n) (inc j)]
+              (let [temp (aget-2d m-data m-strides m-offset i j)
+                    other (aget-2d m-data m-strides m-offset j i)]
+                (aset-2d m-data m-strides m-offset i j other)
+                (aset-2d m-data m-strides m-offset j i temp))))
+          m)))
 
   ;; mp/PNumerical ;; similar to matrix-equals, needs longjump
   ;; mp/PVectorOps ;; needs fold-over
